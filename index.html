@@ -1,0 +1,429 @@
+<!DOCTYPE html>
+<html lang="en">
+
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>FEZAcademy – Mystical Bloom</title>
+    <style>
+        * {
+            margin: 0;
+            padding: 0;
+            box-sizing: border-box;
+        }
+
+        body {
+            background: #000;
+            overflow: hidden;
+            width: 100vw;
+            height: 100vh;
+        }
+
+        canvas {
+            display: block;
+        }
+    </style>
+</head>
+
+<body>
+    <canvas id="c"></canvas>
+    <script>
+        // ─── Canvas setup ────────────────────────────────────────────────────────────
+        const canvas = document.getElementById('c');
+        const ctx = canvas.getContext('2d');
+        let W = canvas.width = window.innerWidth;
+        let H = canvas.height = window.innerHeight;
+        let t = 0; // seconds
+
+        // ─── Timeline ────────────────────────────────────────────────────────────────
+        const STAGE = {
+            void: [0.0, 1.2],
+            rays: [0.8, 2.2],
+            stem: [1.4, 3.2],
+            leaves: [2.8, 4.0],
+            petalOut: [3.3, 5.2],
+            petalMid: [3.8, 5.4],
+            petalIn: [4.2, 5.7],
+            petalCore: [4.6, 6.0],
+            center: [5.2, 6.5],
+            particles: [5.2, 6],   // particles appear as floaters
+            textForm: [6, 7],   // particles converge into text
+            textHold: [7, 99],    // text stays + glow breathes
+        };
+
+        function prog(stage) {
+            const [s, e] = STAGE[stage];
+            return Math.max(0, Math.min(1, (t - s) / (e - s)));
+        }
+        const easeOut = x => 1 - Math.pow(1 - x, 3);
+        const easeInOut = x => x < 0.5 ? 4 * x * x * x : 1 - Math.pow(-2 * x + 2, 3) / 2;
+        const spring = x => {
+            if (x === 0 || x === 1) return x;
+            return Math.pow(2, -10 * x) * Math.sin((x * 10 - 0.75) * (2 * Math.PI / 3)) + 1;
+        };
+        const lerp = (a, b, p) => a + (b - a) * p;
+
+        // ─── Sample text pixel positions ─────────────────────────────────────────────
+        function sampleTextPositions(text, targetCx, targetCy, fontSize) {
+            const off = document.createElement('canvas');
+            off.width = W;
+            off.height = 160;
+            const c = off.getContext('2d');
+            c.fillStyle = '#fff';
+            c.font = `bold ${fontSize}px 'Trebuchet MS', sans-serif`;
+            c.textAlign = 'center';
+            c.textBaseline = 'middle';
+            c.fillText(text, W / 2, 80);
+            const data = c.getImageData(0, 0, off.width, off.height).data;
+            const pts = [];
+            const step = 4; // sample every N pixels for density
+            for (let y = 0; y < off.height; y += step) {
+                for (let x = 0; x < off.width; x += step) {
+                    const idx = (y * off.width + x) * 4;
+                    if (data[idx + 3] > 128) {
+                        // Map to screen coords centered at targetCy
+                        pts.push({
+                            tx: x,
+                            ty: targetCy - 80 + y,
+                        });
+                    }
+                }
+            }
+            return pts;
+        }
+
+        // ─── Build particle system ───────────────────────────────────────────────────
+        const PARTICLE_COUNT = 1400;
+        const particles = [];
+
+        function initParticles() {
+            const textY = H * 0.84;
+            const fontSize = Math.min(W * 0.085, 72);
+            const textPts = sampleTextPositions('Tặng b cái hoa, làm bồ tớ nha', W / 2, textY, fontSize);
+
+            for (let i = 0; i < PARTICLE_COUNT; i++) {
+                // Assign a text target — cycle through sampled pts
+                const tp = textPts[i % textPts.length];
+                particles.push({
+                    // free-float position
+                    x: W / 2 + (Math.random() - 0.5) * W * 0.95,
+                    y: Math.random() * H,
+                    // random drift params
+                    r: Math.random() * 2.1 + 0.4,
+                    speed: Math.random() * 0.3 + 0.07,
+                    drift: (Math.random() - 0.5) * 0.38,
+                    phase: Math.random() * Math.PI * 2,
+                    hue: Math.random() < 0.5 ? 275 + Math.random() * 55 : 315 + Math.random() * 35,
+                    firefly: Math.random() < 0.3,
+                    delay: Math.random() * 0.5,
+                    // text target
+                    tx: tp ? tp.tx : W / 2,
+                    ty: tp ? tp.ty : textY,
+                    // convergence state
+                    cx: 0, cy: 0,   // will be set at text-form start
+                    converged: false,
+                });
+            }
+        }
+        initParticles();
+
+        // ─── Flower draw functions ───────────────────────────────────────────────────
+
+        function drawBackground(alpha) {
+            const rg = ctx.createRadialGradient(W / 2, H * 0.5, 0, W / 2, H * 0.5, Math.max(W, H) * 0.75);
+            rg.addColorStop(0, `rgba(20,0,48,${alpha})`);
+            rg.addColorStop(0.5, `rgba(7,0,22,${alpha})`);
+            rg.addColorStop(1, `rgba(0,0,0,${alpha})`);
+            ctx.fillStyle = rg;
+            ctx.fillRect(0, 0, W, H);
+        }
+
+        function drawRays(cx, cy, alpha) {
+            if (alpha <= 0) return;
+            for (let i = 0; i < 10; i++) {
+                const angle = (i / 10) * Math.PI * 2 + t * 0.028;
+                const len = H * 0.92;
+                const w = 0.024 + 0.011 * Math.sin(t * 0.6 + i);
+                ctx.save();
+                ctx.translate(cx, cy);
+                ctx.rotate(angle);
+                const rg = ctx.createLinearGradient(0, 0, 0, len);
+                rg.addColorStop(0, `rgba(145,45,255,${(0.05 + 0.025 * Math.sin(t * 0.8 + i)) * alpha})`);
+                rg.addColorStop(0.45, `rgba(80,0,170,${0.035 * alpha})`);
+                rg.addColorStop(1, 'rgba(0,0,0,0)');
+                ctx.beginPath();
+                ctx.moveTo(-len * w, 0); ctx.lineTo(len * w, 0);
+                ctx.lineTo(len * w * 0.05, len); ctx.lineTo(-len * w * 0.05, len);
+                ctx.closePath();
+                ctx.fillStyle = rg; ctx.fill();
+                ctx.restore();
+            }
+        }
+
+        function drawStem(cx, flowerY, rootY, p, alpha) {
+            if (p <= 0) return;
+            const tip = rootY - (rootY - flowerY) * p;
+            ctx.save();
+            ctx.shadowBlur = 14;
+            ctx.shadowColor = `rgba(0, 100, 0, ${alpha * 0.85})`;
+            ctx.lineWidth = 9;
+            const sg = ctx.createLinearGradient(cx, tip, cx, rootY);
+            sg.addColorStop(0, `rgba(34, 139, 34, ${alpha})`);
+            sg.addColorStop(0.5, `rgba(0, 80, 0, ${alpha})`);
+            sg.addColorStop(1, `rgba(0, 40, 0, ${alpha})`);
+            ctx.strokeStyle = sg;
+            ctx.beginPath();
+            ctx.moveTo(cx, rootY);
+            ctx.bezierCurveTo(cx + 13, rootY - (rootY - flowerY) * p * 0.32, cx - 10, rootY - (rootY - flowerY) * p * 0.65, cx, tip);
+            ctx.stroke();
+            ctx.restore();
+        }
+
+        function drawLeaf(cx, cy, angle, maxLen, unfurl, t) {
+            if (unfurl <= 0) return;
+            const len = maxLen * unfurl;
+            const pulse = 0.76 + 0.24 * Math.sin(t * 1.1);
+            ctx.save();
+            ctx.translate(cx, cy); ctx.rotate(angle);
+            ctx.globalAlpha = Math.min(unfurl * 1.5, 0.85);
+            ctx.shadowColor = 'rgba(0, 255, 0, 0.9)';
+            ctx.shadowBlur = 18 * pulse;
+            ctx.shadowColor = 'rgba(130,0,230,0.9)';
+            ctx.beginPath();
+            ctx.moveTo(0, 0);
+            ctx.bezierCurveTo(len * 0.28, -len * 0.22, len * 0.72, -len * 0.18, len, 0);
+            ctx.bezierCurveTo(len * 0.72, len * 0.14, len * 0.28, len * 0.16, 0, 0);
+            const lg = ctx.createLinearGradient(0, 0, len, 0);
+            lg.addColorStop(0, 'rgba(0, 100, 0, 0.95)');
+            lg.addColorStop(0.45, 'rgba(34, 139, 34, 0.85)');
+            lg.addColorStop(1, 'rgba(144, 238, 144, 0.85)');
+            ctx.fillStyle = lg; ctx.fill();
+            ctx.strokeStyle = 'rgba(100, 255, 100, 0.48)';
+            ctx.shadowBlur = 7; ctx.shadowColor = 'rgba(195,95,255,0.8)';
+            ctx.strokeStyle = 'rgba(178,78,255,0.48)'; ctx.lineWidth = 1;
+            ctx.beginPath(); ctx.moveTo(2, 0); ctx.lineTo(len * 0.82, 0); ctx.stroke();
+            ctx.restore();
+        }
+
+        function drawPetal(cx, cy, angle, len, wid, c1, c2, alpha, blur) {
+            if (alpha <= 0 || len <= 0) return;
+            ctx.save();
+            ctx.translate(cx, cy); ctx.rotate(angle);
+            ctx.shadowBlur = blur; ctx.shadowColor = c2; ctx.globalAlpha = alpha;
+            ctx.beginPath();
+            ctx.moveTo(0, 0);
+            ctx.bezierCurveTo(wid, -len * 0.27, wid * 0.84, -len * 0.72, 0, -len);
+            ctx.bezierCurveTo(-wid * 0.84, -len * 0.72, -wid, -len * 0.27, 0, 0);
+            const lg = ctx.createLinearGradient(0, 0, 0, -len);
+            lg.addColorStop(0, c1); lg.addColorStop(0.55, c2);
+            lg.addColorStop(1, c1.replace(/[\d.]+\)$/, '0.32)'));
+            ctx.fillStyle = lg; ctx.fill();
+            ctx.globalAlpha = alpha * 0.5; ctx.strokeStyle = 'rgba(255,88,228,0.78)';
+            ctx.lineWidth = 1.3; ctx.stroke();
+            ctx.restore();
+        }
+
+       function drawCenter(cx, cy, r, alpha, t) {
+    if (alpha <= 0) return;
+    const p = (1 + 0.09 * Math.sin(t * 2.1)) * 0.7;
+    ctx.save();
+    ctx.shadowBlur = 65; 
+    ctx.shadowColor = `rgba(255, 50, 120, ${alpha})`; // Đổ bóng hồng đỏ
+    const rg = ctx.createRadialGradient(cx, cy, 0, cx, cy, r * p);
+    rg.addColorStop(0, `rgba(255, 220, 235, ${alpha})`);     // Tâm trắng hồng
+    rg.addColorStop(0.28, `rgba(255, 100, 150, ${alpha * 0.95})`); // Hồng tươi
+    rg.addColorStop(0.68, `rgba(200, 20, 80, ${alpha * 0.8})`);   // Đỏ hồng đậm
+    rg.addColorStop(1, 'rgba(100, 0, 40, 0)');
+    ctx.beginPath(); ctx.arc(cx, cy, r * p, 0, Math.PI * 2);
+    ctx.fillStyle = rg; ctx.fill();
+    ctx.restore();
+}
+
+        // ─── Particle system ──────────────────────────────────────────────────────────
+        // textFormP: 0=free float, 1=fully converged to text positions
+        let _textFormStarted = false;
+
+        function updateAndDrawParticles(floatAlpha, textFormP, textHoldP) {
+            const inForm = textFormP > 0;
+            const inHold = textHoldP > 0;
+
+            // Snapshot start positions when text formation begins
+            if (inForm && !_textFormStarted) {
+                _textFormStarted = true;
+                particles.forEach(p => { p.cx = p.x; p.cy = p.y; });
+            }
+            if (!inForm) _textFormStarted = false;
+
+            particles.forEach((p, idx) => {
+                // ── Position ──────────────────────────────────────────────
+                if (inForm || inHold) {
+                    const ep = easeInOut(Math.min(textFormP + textHoldP, 1));
+                    // Stagger: each particle starts moving at slightly different time
+                    const delay = (idx / PARTICLE_COUNT) * 0.08;
+                    const lp = Math.max(0, Math.min(1, (textFormP - delay) / 0.28));
+                    const elp = easeInOut(lp);
+                    if (inForm) {
+                        p.x = lerp(p.cx, p.tx, elp);
+                        p.y = lerp(p.cy, p.ty, elp);
+                    } else {
+                        // Hold: add tiny drift/breathe
+                        p.x = p.tx + Math.sin(t * 0.9 + p.phase) * 1.2;
+                        p.y = p.ty + Math.cos(t * 0.7 + p.phase) * 0.8;
+                    }
+                } else {
+                    // Free float
+                    p.y -= p.speed;
+                    p.x += Math.sin(t * 0.44 + p.phase) * p.drift;
+                    if (p.y < -10) { p.y = H + 10; p.x = W / 2 + (Math.random() - 0.5) * W * 0.85; }
+                }
+
+                // ── Draw ─────────────────────────────────────────────────
+                let drawAlpha;
+                if (inForm || inHold) {
+                    drawAlpha = 1;
+                } else {
+                    drawAlpha = floatAlpha * Math.max(0, Math.min(1, (floatAlpha - p.delay)));
+                }
+                if (drawAlpha <= 0) return;
+
+                const glow = 0.4 + 0.6 * Math.abs(Math.sin(t * 1.4 + p.phase));
+                ctx.save();
+                ctx.globalAlpha = drawAlpha;
+
+                if (inForm || inHold) {
+                    // Text-mode: draw as glowing dot with hue shift
+                    const breathe = 0.7 + 0.3 * Math.sin(t * 1.8 + p.phase);
+                    const hueShift = inHold ? 20 * Math.sin(t * 0.4 + idx * 0.01) : 0;
+                    ctx.shadowBlur = (inHold ? 14 : 8) * breathe;
+                    ctx.shadowColor = `hsla(${p.hue + hueShift},100%,72%,1)`;
+                    ctx.beginPath();
+                    ctx.arc(p.x, p.y, p.r * (inHold ? 1.1 * breathe : 0.95), 0, Math.PI * 2);
+                    ctx.fillStyle = `hsla(${p.hue + hueShift},100%,80%,${0.9 * breathe})`;
+                    ctx.fill();
+                } else if (p.firefly) {
+                    ctx.shadowBlur = 20; ctx.shadowColor = `hsla(${p.hue},100%,70%,1)`;
+                    ctx.beginPath(); ctx.arc(p.x, p.y, p.r * 2.2, 0, Math.PI * 2);
+                    ctx.fillStyle = `hsla(${p.hue},100%,80%,${glow * 0.9})`; ctx.fill();
+                } else {
+                    ctx.shadowBlur = 9; ctx.shadowColor = `hsla(${p.hue},100%,80%,1)`;
+                    const sz = p.r * (0.6 + 0.4 * glow);
+                    for (let s = 0; s < 4; s++) {
+                        const sa = s * Math.PI / 2 + t * 0.24 + p.phase;
+                        ctx.beginPath();
+                        ctx.moveTo(p.x + Math.cos(sa) * sz * 3.2, p.y + Math.sin(sa) * sz * 3.2);
+                        ctx.lineTo(p.x + Math.cos(sa + 0.2) * sz * 0.8, p.y + Math.sin(sa + 0.2) * sz * 0.8);
+                        ctx.lineTo(p.x + Math.cos(sa + Math.PI / 2) * sz * 3.2, p.y + Math.sin(sa + Math.PI / 2) * sz * 3.2);
+                        ctx.lineTo(p.x, p.y);
+                        ctx.fillStyle = `hsla(${p.hue},100%,86%,${glow * 0.62})`; ctx.fill();
+                    }
+                }
+                ctx.restore();
+            });
+        }
+
+        // ─── Glow text outline (faint, shows under particles when holding) ────────────
+        function drawTextGlow(alpha) {
+            if (alpha <= 0) return;
+            const fontSize = Math.min(W * 0.085, 72);
+            const textY = H * 0.84;
+            ctx.save();
+            ctx.globalAlpha = alpha * 0.25;
+            ctx.shadowBlur = 40;
+            ctx.shadowColor = 'rgba(200,80,255,1)';
+            ctx.fillStyle = 'rgba(220,120,255,0.4)';
+            ctx.font = `bold ${fontSize}px 'Trebuchet MS', sans-serif`;
+            ctx.textAlign = 'center';
+            ctx.textBaseline = 'middle';
+            ctx.fillText('FEZAcademy', W / 2, textY);
+            ctx.restore();
+        }
+
+        // ─── Main loop ────────────────────────────────────────────────────────────────
+        function render() {
+            t += 0.016;
+            ctx.clearRect(0, 0, W, H);
+
+            const cx = W / 2;
+            const flowerY = H * 0.37;
+            const rootY = H * 0.80;
+            const stemH = rootY - flowerY;
+
+            drawBackground(easeOut(prog('void')));
+            drawRays(cx, flowerY, easeInOut(prog('rays')));
+
+            const stemP = easeOut(prog('stem'));
+            drawStem(cx, flowerY, rootY, stemP, stemP);
+
+            if (stemP > 0.15) {
+                ctx.save();
+                const gg = ctx.createRadialGradient(cx, rootY + 5, 0, cx, rootY + 5, 110);
+                gg.addColorStop(0, `rgba(75,0,170,${0.22 * stemP})`);
+                gg.addColorStop(1, 'rgba(0,0,0,0)');
+                ctx.fillStyle = gg;
+                ctx.beginPath(); ctx.ellipse(cx, rootY + 10, 110, 24, 0, 0, Math.PI * 2); ctx.fill();
+                ctx.restore();
+            }
+
+            // Leaves: one left, one right on the stem
+            const leafP = spring(prog('leaves'));
+            drawLeaf(cx, flowerY + stemH * 0.42, Math.PI - 0.55, 88, leafP * (stemP > 0.42 ? 1 : 0), t); // LEFT
+            drawLeaf(cx, flowerY + stemH * 0.62, 0.55, 78, leafP * (stemP > 0.62 ? 1 : 0), t); // RIGHT
+
+            // Petals
+            const pOut = spring(prog('petalOut'));
+            const pMid = spring(prog('petalMid'));
+            const pIn = spring(prog('petalIn'));
+            const pCore = spring(prog('petalCore'));
+            const pCent = spring(prog('center'));
+
+           // Lớp 1: Cánh ngoài cùng (To nhất - Đỏ hồng sẫm)
+for (let i = 0; i < 9; i++) {
+    drawPetal(cx, flowerY, (i / 9) * Math.PI * 2 + t * 0.055 + 0.18, 150 * pOut, 40 * pOut,
+        'rgba(150, 0, 50, 0.9)', 'rgba(220, 20, 80, 0.7)', pOut * 0.65, 22);
+}
+
+// Lớp 2: Cánh giữa (Đỏ hồng tươi)
+for (let i = 0; i < 8; i++) {
+    drawPetal(cx, flowerY, (i / 8) * Math.PI * 2 - t * 0.085, 114 * pMid, 31 * pMid,
+        'rgba(200, 10, 70, 0.92)', 'rgba(255, 50, 110, 0.82)', pMid * 0.82, 30);
+}
+
+// Lớp 3: Cánh trong (Hồng sáng)
+for (let i = 0; i < 7; i++) {
+    drawPetal(cx, flowerY, (i / 7) * Math.PI * 2 + t * 0.12 + 0.44, 80 * pIn, 23 * pIn,
+        'rgba(255, 40, 100, 0.95)', 'rgba(255, 100, 160, 0.9)', pIn * 0.9, 36);
+}
+
+// Lớp 4: Cánh sát lõi (Nhỏ nhất - Hồng nhạt phát sáng)
+for (let i = 0; i < 6; i++) {
+    drawPetal(cx, flowerY, (i / 6) * Math.PI * 2 - t * 0.175, 44 * pCore, 14 * pCore,
+        'rgba(255, 100, 150, 1)', 'rgba(255, 180, 210, 0.95)', pCore, 42);
+}
+            drawCenter(cx, flowerY, 30, pCent, t);
+
+            // Particles + text formation
+            const floatA = easeInOut(prog('particles'));
+            const textFormP = prog('textForm');
+            const textHoldP = prog('textHold');
+
+            // Subtle glow behind the text when particles are forming it
+            drawTextGlow(textHoldP);
+
+            updateAndDrawParticles(floatA, textFormP, textHoldP);
+
+            requestAnimationFrame(render);
+        }
+
+        render();
+        window.addEventListener('resize', () => {
+            W = canvas.width = window.innerWidth;
+            H = canvas.height = window.innerHeight;
+            // Re-init particles with new text positions
+            particles.length = 0;
+            _textFormStarted = false;
+            initParticles();
+        });
+    </script>
+</body>
+
+</html>
